@@ -5,9 +5,9 @@ from PIL import Image, ImageDraw
 GRID_PITCH = 302
 GRID_OVERLAP = 40
 _REFERENCE_WIDTH = 1600
-_PEAK_FRACTION = 0.1
-_PITCH_TOLERANCE = 0.18
-_LINE_DROP = 28
+_PEAK_FRACTION = 0.08
+_PITCH_TOLERANCE = 0.22
+_LINE_DROP = 24
 
 
 @dataclass(frozen=True)
@@ -25,8 +25,9 @@ def fit_grid(image: Image.Image, pitch: int = GRID_PITCH, overlap: int = GRID_OV
     rgb = image.convert("RGB")
     width, height = rgb.size
     columns, rows = _line_counts(rgb)
-    vertical = _series(_peaks(columns, height), pitch)
-    horizontal = _series(_peaks(rows, width), pitch)
+    radius = max(8, round(width * 14 / _REFERENCE_WIDTH))
+    vertical = _series(_merge(_peaks(columns, height), radius), pitch)
+    horizontal = _series(_merge(_peaks(rows, width), radius), pitch)
     if vertical is None or horizontal is None:
         return GridFit(False, None, None, pitch, overlap, (), "Não achei a borda da grade.")
     measured = _median(_gaps(vertical) + _gaps(horizontal))
@@ -56,35 +57,32 @@ def _line_counts(image: Image.Image) -> tuple[list[int], list[int]]:
     width, height = image.size
     raw = image.tobytes()
     luminance = [raw[index] + raw[index + 1] + raw[index + 2] for index in range(0, len(raw), 3)]
-    gap = max(4, round(width * 6 / _REFERENCE_WIDTH))
-    min_run = max(20, round(width * 0.05))
+    gap = max(6, round(width * 14 / _REFERENCE_WIDTH))
+    piece = max(12, round(width * 0.025))
     columns = [0] * width
     rows = [0] * height
     for y in range(gap, height - gap):
-        run: int | None = None
-        for x in range(width):
-            if _is_line(luminance, y * width + x, gap * width):
-                if run is None:
-                    run = x
-                continue
-            if run is not None and x - run >= min_run:
-                rows[y] += x - run
-            run = None
-        if run is not None and width - run >= min_run:
-            rows[y] += width - run
+        rows[y] = _kept_run(luminance, y * width, 1, width, gap * width, piece)
     for x in range(gap, width - gap):
-        run = None
-        for y in range(height):
-            if _is_line(luminance, y * width + x, gap):
-                if run is None:
-                    run = y
-                continue
-            if run is not None and y - run >= min_run:
-                columns[x] += y - run
-            run = None
-        if run is not None and height - run >= min_run:
-            columns[x] += height - run
+        columns[x] = _kept_run(luminance, x, width, height, gap, piece)
     return columns, rows
+
+
+def _kept_run(luminance: list[int], origin: int, step: int, length: int, side: int, piece: int) -> int:
+    total = 0
+    run: int | None = None
+    for offset in range(length + 1):
+        dark = False
+        if offset < length:
+            dark = _is_line(luminance, origin + offset * step, side)
+        if dark:
+            if run is None:
+                run = offset
+            continue
+        if run is not None and offset - run >= piece:
+            total += offset - run
+        run = None
+    return total
 
 
 def _is_line(luminance: list[int], index: int, step: int) -> bool:
@@ -96,7 +94,7 @@ def _peaks(counts: list[int], length: int) -> list[int]:
     if not counts or length < 1:
         return []
     threshold = max(8, int(length * _PEAK_FRACTION))
-    max_width = max(6, round(len(counts) * 8 / _REFERENCE_WIDTH))
+    max_width = max(10, round(len(counts) * 28 / _REFERENCE_WIDTH))
     found: list[int] = []
     start: int | None = None
     best_at = 0
@@ -111,7 +109,7 @@ def _peaks(counts: list[int], length: int) -> list[int]:
                 best = count
                 best_at = index
             continue
-        if start is not None and index - start <= max_width:
+        if start is not None and (index - start <= max_width or best >= threshold * 2):
             if not found or best_at - found[-1] > max_width:
                 found.append(best_at)
         start = None
@@ -129,9 +127,6 @@ def _series(peaks: list[int], hint: int) -> list[int] | None:
                 if other <= chain[-1]:
                     continue
                 delta = other - chain[-1]
-                steps = max(1, round(delta / pitch))
-                if steps > 1:
-                    continue
                 if abs(delta - pitch) <= pitch * _PITCH_TOLERANCE:
                     chain.append(other)
             if len(chain) > len(best):
@@ -139,6 +134,18 @@ def _series(peaks: list[int], hint: int) -> list[int] | None:
     if len(best) < 2:
         return None
     return best
+
+
+def _merge(peaks: list[int], radius: int) -> list[int]:
+    if not peaks:
+        return []
+    groups = [[peaks[0]]]
+    for peak in peaks[1:]:
+        if peak - groups[-1][-1] <= radius:
+            groups[-1].append(peak)
+            continue
+        groups.append([peak])
+    return [sum(group) // len(group) for group in groups]
 
 
 def _pitch_candidates(peaks: list[int], hint: int) -> list[int]:
