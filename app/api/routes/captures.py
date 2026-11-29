@@ -65,6 +65,22 @@ def _mark_counts(db: Session, capture_ids: list[UUID]) -> dict[UUID, int]:
     return {capture_id: int(count) for capture_id, count in rows}
 
 
+def _with_marks(statement, marked: bool | None):
+    if marked is None:
+        return statement
+    human = (
+        select(CaptureAnnotation.capture_id, func.count().label("mark_count"))
+        .where(CaptureAnnotation.source == "human")
+        .group_by(CaptureAnnotation.capture_id)
+        .subquery()
+    )
+    marked_count = func.coalesce(human.c.mark_count, 0)
+    statement = statement.outerjoin(human, human.c.capture_id == Capture.id)
+    if marked:
+        return statement.where(marked_count > 0)
+    return statement.where(marked_count == 0)
+
+
 def _to_out(capture: Capture, device: Device, mark_count: int = 0) -> CaptureOut:
     return CaptureOut(
         id=capture.id,
@@ -129,22 +145,30 @@ def export_captures(
     device_id: UUID | None = None,
     start: datetime = Query(alias="from"),
     end: datetime = Query(alias="to"),
+    marked: bool | None = None,
 ) -> StreamingResponse:
     from fastapi import HTTPException
 
     if end < start:
         raise HTTPException(status_code=422, detail="O fim do período é anterior ao início")
     filters = _filters(user, device_id, start, end)
-    total = db.scalar(select(func.count()).select_from(Capture).join(Device).where(*filters)) or 0
+    count_from = _with_marks(
+        select(func.count()).select_from(Capture).join(Device, Capture.device_id == Device.id).where(*filters),
+        marked,
+    )
+    total = db.scalar(count_from) or 0
     if total == 0:
         raise HTTPException(status_code=404, detail="Nenhuma imagem neste período")
     if total > MAX_EXPORT:
         raise HTTPException(status_code=413, detail="O período tem imagens demais. Reduza o intervalo")
     rows = db.execute(
-        select(Capture, Device)
-        .join(Device, Capture.device_id == Device.id)
-        .where(*filters)
-        .order_by(Capture.captured_at.asc(), Capture.id.asc())
+        _with_marks(
+            select(Capture, Device)
+            .join(Device, Capture.device_id == Device.id)
+            .where(*filters)
+            .order_by(Capture.captured_at.asc(), Capture.id.asc()),
+            marked,
+        )
     ).all()
 
     spool = tempfile.SpooledTemporaryFile(max_size=8 * 1024 * 1024)
