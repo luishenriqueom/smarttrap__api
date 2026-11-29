@@ -1,13 +1,16 @@
+from datetime import datetime, timezone
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi.responses import FileResponse
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from app.core.deps import get_current_user, require_writer
 from app.db.models import Device, TrainedModel, User
 from app.db.session import get_db
-from app.schemas import DeviceCreate, DeviceOut, DevicePage, DeviceUpdate, MetricOut
+from app.schemas import CalibrationStatusOut, DeviceCreate, DeviceOut, DevicePage, DeviceUpdate, MetricOut
+from app.services.calibration import approve, arm, cancel, expire, frame_path, load_fit, preview_path, request_still
 from app.services.devices import (
     capture_counts,
     get_visible_device,
@@ -60,6 +63,12 @@ def to_device_out(device: Device, last_metric, capture_count: int) -> DeviceOut:
         last_clock_at=device.last_clock_at,
         last_clock_received_at=device.last_clock_received_at,
         clock_sync_requested=device.clock_sync_requested,
+        calibration_requested=device.calibration_requested,
+        calibration_phase=device.calibration_phase,
+        grid_origin_x=device.grid_origin_x,
+        grid_origin_y=device.grid_origin_y,
+        grid_pitch=device.grid_pitch,
+        grid_overlap=device.grid_overlap,
         operating_mode=device.operating_mode,
         reported_mode=device.reported_mode,
     )
@@ -227,6 +236,119 @@ def request_clock_sync(
     db.expire_all()
     loaded = get_visible_device(db, user, device.id)
     return present(db, [loaded])[0]
+
+
+def _calibration_status(device: Device) -> CalibrationStatusOut:
+    now = datetime.now(timezone.utc)
+    expire(device, now)
+    fit = load_fit(device.code) if device.calibration_phase == "review" else None
+    frame = frame_path(device.code)
+    preview = preview_path(device.code)
+    return CalibrationStatusOut(
+        phase=device.calibration_phase,
+        requested=device.calibration_requested,
+        found=None if fit is None else fit.found,
+        message=None if fit is None else fit.message,
+        origin_x=None if fit is None else fit.origin_x,
+        origin_y=None if fit is None else fit.origin_y,
+        pitch=None if fit is None else fit.pitch,
+        overlap=None if fit is None else fit.overlap,
+        frame_at=device.calibration_seen_at,
+        has_frame=frame.is_file(),
+        has_preview=preview.is_file(),
+    )
+
+
+@router.post("/{device_id}/calibration", response_model=DeviceOut)
+def request_calibration(
+    device_id: UUID,
+    db: Session = Depends(get_db),
+    user: User = Depends(require_writer),
+) -> DeviceOut:
+    device = get_visible_device(db, user, device_id)
+    arm(device)
+    db.commit()
+    db.expire_all()
+    loaded = get_visible_device(db, user, device.id)
+    return present(db, [loaded])[0]
+
+
+@router.get("/{device_id}/calibration", response_model=CalibrationStatusOut)
+def calibration_status(
+    device_id: UUID,
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user),
+) -> CalibrationStatusOut:
+    device = get_visible_device(db, user, device_id)
+    status = _calibration_status(device)
+    db.commit()
+    return status
+
+
+@router.post("/{device_id}/calibration/still", response_model=CalibrationStatusOut)
+def calibration_still_request(
+    device_id: UUID,
+    db: Session = Depends(get_db),
+    user: User = Depends(require_writer),
+) -> CalibrationStatusOut:
+    device = get_visible_device(db, user, device_id)
+    request_still(device)
+    db.commit()
+    return _calibration_status(device)
+
+
+@router.post("/{device_id}/calibration/approve", response_model=DeviceOut)
+def calibration_approve(
+    device_id: UUID,
+    db: Session = Depends(get_db),
+    user: User = Depends(require_writer),
+) -> DeviceOut:
+    device = get_visible_device(db, user, device_id)
+    approve(device, datetime.now(timezone.utc))
+    db.commit()
+    db.expire_all()
+    loaded = get_visible_device(db, user, device.id)
+    return present(db, [loaded])[0]
+
+
+@router.post("/{device_id}/calibration/cancel", response_model=DeviceOut)
+def calibration_cancel(
+    device_id: UUID,
+    db: Session = Depends(get_db),
+    user: User = Depends(require_writer),
+) -> DeviceOut:
+    device = get_visible_device(db, user, device_id)
+    cancel(device)
+    db.commit()
+    db.expire_all()
+    loaded = get_visible_device(db, user, device.id)
+    return present(db, [loaded])[0]
+
+
+@router.get("/{device_id}/calibration/frame")
+def calibration_frame(
+    device_id: UUID,
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user),
+) -> FileResponse:
+    device = get_visible_device(db, user, device_id)
+    path = frame_path(device.code)
+    if not path.is_file():
+        raise HTTPException(status_code=404, detail="Nenhum quadro da calibração")
+    return FileResponse(path, media_type="image/jpeg")
+
+
+@router.get("/{device_id}/calibration/preview")
+def calibration_preview(
+    device_id: UUID,
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user),
+) -> FileResponse:
+    device = get_visible_device(db, user, device_id)
+    path = preview_path(device.code)
+    if not path.is_file():
+        raise HTTPException(status_code=404, detail="Nenhum teste de enquadramento")
+    return FileResponse(path, media_type="image/jpeg")
 
 
 def _clean_location(value: str | None) -> str | None:

@@ -1,8 +1,10 @@
 import json
 import uuid
 from datetime import datetime, timezone
+from io import BytesIO
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, UploadFile
+from PIL import Image, UnidentifiedImageError
 from fastapi.responses import FileResponse, Response
 from sqlalchemy import select
 from sqlalchemy.orm import Session
@@ -11,6 +13,7 @@ from app.core.deps import get_gateway
 from app.db.models import Capture, CaptureAnnotation, Device, Firmware, Gateway, Metric, Species, TrainedModel
 from app.db.session import get_db
 from app.schemas import (
+    CalibrationCommand,
     ClockIn,
     ClockSyncItem,
     ClockSyncList,
@@ -22,6 +25,7 @@ from app.schemas import (
     MetricIn,
     ModelMetaOut,
 )
+from app.services.calibration import STILL_MIN_HEIGHT, STILL_MIN_WIDTH, command, note_config, remember_frame, remember_still
 from app.services.capture_events import capture_broker, capture_event
 from app.services.devices import (
     apply_reported_clock,
@@ -144,6 +148,7 @@ def device_config(
     now = datetime.now(timezone.utc)
     apply_reported_clock(device, device_time, now)
     apply_reported_mode(device, operating_mode)
+    calibrate = note_config(device, now)
     _touch(gateway, device, now)
     db.commit()
     width, height = FRAME_SIZES[device.frame_size]
@@ -158,6 +163,7 @@ def device_config(
         night_end_minute=device.night_end_minute,
         night_pause=device.night_pause,
         set_time=int(now.timestamp()) if device.clock_sync_requested else None,
+        calibrate=True if calibrate else None,
     )
 
 
@@ -192,6 +198,65 @@ def pending_clock_sync(
 ) -> ClockSyncList:
     rows = db.scalars(select(Device).where(Device.clock_sync_requested.is_(True)).order_by(Device.code)).all()
     return ClockSyncList(items=[ClockSyncItem(device_code=row.code) for row in rows])
+
+
+@router.get("/calibration", response_model=ClockSyncList)
+def pending_calibration(
+    db: Session = Depends(get_db),
+    _gateway: Gateway = Depends(get_gateway),
+) -> ClockSyncList:
+    rows = db.scalars(select(Device).where(Device.calibration_requested.is_(True)).order_by(Device.code)).all()
+    return ClockSyncList(items=[ClockSyncItem(device_code=row.code) for row in rows])
+
+
+@router.post("/calibration/frame", response_model=CalibrationCommand, response_model_exclude_none=True)
+async def calibration_frame(
+    device_code: str = Form(),
+    image: UploadFile = File(),
+    db: Session = Depends(get_db),
+    gateway: Gateway = Depends(get_gateway),
+) -> CalibrationCommand:
+    content = await _jpeg_bytes(image)
+    device = get_or_create_device(db, normalize_code(device_code))
+    now = datetime.now(timezone.utc)
+    remember_frame(device, content, now)
+    _touch(gateway, device, now)
+    db.commit()
+    return CalibrationCommand.model_validate(command(device))
+
+
+@router.post("/calibration/still", response_model=CalibrationCommand, response_model_exclude_none=True)
+async def calibration_still(
+    device_code: str = Form(),
+    image: UploadFile = File(),
+    db: Session = Depends(get_db),
+    gateway: Gateway = Depends(get_gateway),
+) -> CalibrationCommand:
+    content = await _jpeg_bytes(image)
+    try:
+        picture = Image.open(BytesIO(content))
+        picture.load()
+    except (UnidentifiedImageError, OSError) as exc:
+        raise HTTPException(status_code=422, detail="O arquivo precisa ser um JPEG") from exc
+    width, height = picture.size
+    if width < STILL_MIN_WIDTH or height < STILL_MIN_HEIGHT:
+        raise HTTPException(status_code=422, detail="A foto de teste precisa ser 1600×1200")
+    device = get_or_create_device(db, normalize_code(device_code))
+    now = datetime.now(timezone.utc)
+    remember_still(device, picture, now)
+    _touch(gateway, device, now)
+    db.commit()
+    return CalibrationCommand(action="stream")
+
+
+async def _jpeg_bytes(image: UploadFile) -> bytes:
+    content = await image.read(MAX_IMAGE_BYTES + 1)
+    await image.close()
+    if len(content) > MAX_IMAGE_BYTES:
+        raise HTTPException(status_code=413, detail="A imagem excede 5 MB")
+    if len(content) < 3 or content[:3] != b"\xff\xd8\xff":
+        raise HTTPException(status_code=422, detail="O arquivo precisa ser um JPEG")
+    return content
 
 
 def _assigned_model(db: Session, device_code: str) -> tuple[object, TrainedModel]:

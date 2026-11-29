@@ -58,6 +58,13 @@ class Device(Base):
     last_clock_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     last_clock_received_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     clock_sync_requested: Mapped[bool] = mapped_column(Boolean, default=False, server_default=text("false"))
+    calibration_requested: Mapped[bool] = mapped_column(Boolean, default=False, server_default=text("false"))
+    calibration_phase: Mapped[str] = mapped_column(String(16), default="idle", server_default="idle")
+    calibration_seen_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    grid_origin_x: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    grid_origin_y: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    grid_pitch: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    grid_overlap: Mapped[int | None] = mapped_column(Integer, nullable=True)
     last_seen_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 
