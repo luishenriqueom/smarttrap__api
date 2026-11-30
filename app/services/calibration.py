@@ -78,6 +78,7 @@ def remember_still(device: Device, image: Image.Image, now: datetime) -> GridFit
         "pitch": fit.pitch,
         "overlap": fit.overlap,
         "message": fit.message,
+        "squares": fit.squares,
         "crops": [list(crop) for crop in fit.crops],
     }
     (folder / "preview.json").write_text(json.dumps(payload), encoding="utf-8")
@@ -152,6 +153,7 @@ def load_fit(code: str) -> GridFit | None:
         overlap=int(payload.get("overlap") or GRID_OVERLAP),
         crops=crops,
         message=payload.get("message"),
+        squares=int(payload["squares"]) if payload.get("squares") is not None else len(crops),
     )
 
 

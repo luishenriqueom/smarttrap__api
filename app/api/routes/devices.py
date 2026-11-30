@@ -253,6 +253,7 @@ def _calibration_status(device: Device) -> CalibrationStatusOut:
         origin_y=None if fit is None else fit.origin_y,
         pitch=None if fit is None else fit.pitch,
         overlap=None if fit is None else fit.overlap,
+        squares=None if fit is None else fit.squares,
         frame_at=device.calibration_seen_at,
         has_frame=frame.is_file(),
         has_preview=preview.is_file(),

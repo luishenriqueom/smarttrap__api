@@ -151,6 +151,7 @@ class CalibrationStatusOut(BaseModel):
     origin_y: int | None = None
     pitch: int | None = None
     overlap: int | None = None
+    squares: int | None = None
     frame_at: datetime | None = None
     has_frame: bool = False
     has_preview: bool = False

@@ -101,6 +101,7 @@ def test_calibration_streams_finds_the_grid_and_saves_it_for_the_trap(client):
     assert abs(body["origin_y"] - 140) <= 8
     assert body["pitch"] == 302
     assert body["overlap"] == 40
+    assert body["squares"] == 4
     assert body["has_preview"] is True
     preview = client.get(f"/api/v1/devices/{device['id']}/calibration/preview", headers=admin)
     assert preview.status_code == 200
@@ -144,6 +145,7 @@ def test_missing_border_is_not_saved_and_cancel_stops_the_stream(client):
     assert blank.status_code == 200, blank.text
     status = client.get(f"/api/v1/devices/{device['id']}/calibration", headers=admin)
     assert status.json()["found"] is False
+    assert status.json()["squares"] == 0
     assert status.json()["message"] == "Não achei a borda da grade."
     refused = client.post(f"/api/v1/devices/{device['id']}/calibration/approve", headers=admin)
     assert refused.status_code == 409
