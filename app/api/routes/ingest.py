@@ -1,4 +1,5 @@
 import json
+import logging
 import uuid
 from datetime import datetime, timezone
 from io import BytesIO
@@ -39,10 +40,12 @@ from app.services.devices import (
 )
 from app.services.firmware import needs_update, require_target, resolve_firmware
 from app.services.framesize import FRAME_SIZES, recorded_quality, recorded_size
+from app.services.inference import classify_image
 from app.services.storage import MAX_IMAGE_BYTES, delete_capture_file, save_jpeg
 from app.services.training import models_root
 
 router = APIRouter(prefix="/ingest", tags=["ingest"])
+logger = logging.getLogger(__name__)
 
 
 def _touch(gateway: Gateway, device, moment: datetime) -> None:
@@ -95,7 +98,8 @@ async def ingest_image(
         height=height,
         label="unlabeled",
     )
-    _store_detections(db, capture, detections)
+    if not _infer_on_platform(db, device, capture, content):
+        _store_detections(db, capture, detections)
     _touch(gateway, device, now)
     db.add(capture)
     try:
@@ -308,6 +312,44 @@ def current_model_file(
     return FileResponse(path, media_type="application/octet-stream", filename="model.tflite")
 
 
+def _infer_on_platform(db: Session, device: Device, capture: Capture, content: bytes) -> bool:
+    if device.operating_mode != "infer" or device.model_id is None:
+        return False
+    trained = db.get(TrainedModel, device.model_id)
+    if trained is None or trained.status != "ready" or not trained.file_path:
+        return False
+    try:
+        picture = Image.open(BytesIO(content))
+        picture.load()
+        result = classify_image(picture, trained)
+    except Exception:
+        logger.exception("Inferência na plataforma falhou para %s", device.code)
+        return False
+    boxes = [
+        {
+            "species": box.species,
+            "x": box.x,
+            "y": box.y,
+            "width": box.width,
+            "height": box.height,
+            "confidence": box.confidence,
+        }
+        for box in result.boxes
+    ]
+    stored, lowest = _store_boxes(db, capture, boxes, "platform")
+    db.add(
+        Metric(
+            device_id=device.id,
+            recorded_at=capture.captured_at,
+            received_at=capture.received_at,
+            pest_count=stored,
+            confidence=lowest,
+            raw_payload={"source": "platform", "model_id": str(trained.id), "pest_count": stored},
+        )
+    )
+    return True
+
+
 def _store_detections(db: Session, capture: Capture, raw: str | None) -> None:
     if raw is None or raw.strip() == "":
         return
@@ -317,8 +359,13 @@ def _store_detections(db: Session, capture: Capture, raw: str | None) -> None:
         raise HTTPException(status_code=422, detail="Detecções inválidas") from exc
     if not isinstance(payload, dict) or not isinstance(payload.get("boxes"), list):
         raise HTTPException(status_code=422, detail="Detecções inválidas")
+    _store_boxes(db, capture, payload["boxes"], "device")
+
+
+def _store_boxes(db: Session, capture: Capture, boxes: list, source: str) -> tuple[int, float | None]:
     stored = 0
-    for item in payload["boxes"]:
+    lowest: float | None = None
+    for item in boxes:
         if not isinstance(item, dict):
             continue
         name = str(item.get("species", "")).strip()
@@ -333,17 +380,22 @@ def _store_detections(db: Session, capture: Capture, raw: str | None) -> None:
                 y=int(item["y"]),
                 width=int(item["width"]),
                 height=int(item["height"]),
-                source="device",
+                source=source,
                 confidence=None if item.get("confidence") is None else float(item["confidence"]),
             )
         except (KeyError, TypeError, ValueError) as exc:
-            raise HTTPException(status_code=422, detail="Detecções inválidas") from exc
+            if source == "device":
+                raise HTTPException(status_code=422, detail="Detecções inválidas") from exc
+            continue
         if box.x < 0 or box.y < 0 or box.width < 1 or box.height < 1:
             continue
         db.add(box)
         stored += 1
+        if box.confidence is not None and (lowest is None or box.confidence < lowest):
+            lowest = box.confidence
     if stored:
         capture.label = "with_pest"
+    return stored, lowest
 
 
 def _published(db: Session, target: str) -> Firmware:
