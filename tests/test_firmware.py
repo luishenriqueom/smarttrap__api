@@ -94,3 +94,15 @@ def test_firmware_permissions_and_validation(client):
         headers=GATEWAY,
     )
     assert metric.status_code == 201, metric.text
+    listed = client.get("/api/v1/devices", headers=admin).json()
+    trap = next(item for item in listed["items"] if item["code"] == "trap-01")
+    assert trap["reported_firmware"] == 2
+    asked = client.get(
+        "/api/v1/ingest/config",
+        params={"device_code": "trap-01", "firmware_version": 4},
+        headers=GATEWAY,
+    )
+    assert asked.status_code == 200, asked.text
+    again = client.get("/api/v1/devices", headers=admin).json()
+    trap = next(item for item in again["items"] if item["code"] == "trap-01")
+    assert trap["reported_firmware"] == 4

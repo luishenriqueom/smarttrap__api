@@ -82,6 +82,7 @@ class DeviceOut(BaseModel):
     calibration_phase: str
     operating_mode: str
     reported_mode: str | None
+    reported_firmware: int | None
 
 
 class DeviceCreate(BaseModel):

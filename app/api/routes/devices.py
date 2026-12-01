@@ -70,6 +70,7 @@ def to_device_out(device: Device, last_metric, capture_count: int) -> DeviceOut:
         calibration_phase=device.calibration_phase,
         operating_mode=device.operating_mode,
         reported_mode=device.reported_mode,
+        reported_firmware=device.reported_firmware,
     )
 
 

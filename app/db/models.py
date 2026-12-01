@@ -54,6 +54,7 @@ class Device(Base):
     night_pause: Mapped[bool] = mapped_column(Boolean, default=True, server_default=text("true"))
     operating_mode: Mapped[str] = mapped_column(String(16), default="collect", server_default="collect")
     reported_mode: Mapped[str | None] = mapped_column(String(16), nullable=True)
+    reported_firmware: Mapped[int | None] = mapped_column(Integer, nullable=True)
     model_id: Mapped[uuid.UUID | None] = mapped_column(Uuid(as_uuid=True), ForeignKey("models.id"), nullable=True)
     last_clock_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     last_clock_received_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)

@@ -29,6 +29,7 @@ from app.services.calibration import STILL_MIN_HEIGHT, STILL_MIN_WIDTH, command,
 from app.services.capture_events import capture_broker, capture_event
 from app.services.devices import (
     apply_reported_clock,
+    apply_reported_firmware,
     apply_reported_mode,
     as_utc,
     get_or_create_device,
@@ -59,6 +60,7 @@ async def ingest_image(
     detections: str | None = Form(default=None),
     device_time: str | None = Form(default=None),
     operating_mode: str | None = Form(default=None),
+    firmware_version: int | None = Form(default=None),
     db: Session = Depends(get_db),
     gateway: Gateway = Depends(get_gateway),
 ) -> IngestOut:
@@ -77,6 +79,7 @@ async def ingest_image(
     now = datetime.now(timezone.utc)
     apply_reported_clock(device, parse_device_time(device_time), now)
     apply_reported_mode(device, operating_mode)
+    apply_reported_firmware(device, firmware_version)
     capture_id = uuid.uuid4()
     relative = save_jpeg(code, capture_id, taken_at, content)
     capture = Capture(
@@ -117,6 +120,7 @@ def ingest_metric(
     now = datetime.now(timezone.utc)
     apply_reported_clock(device, body.device_time, now)
     apply_reported_mode(device, body.operating_mode)
+    apply_reported_firmware(device, body.firmware_version)
     metric = Metric(
         device_id=device.id,
         recorded_at=as_utc(body.recorded_at),
@@ -140,6 +144,7 @@ def device_config(
     device_code: str = Query(min_length=1),
     device_time: int | None = Query(default=None, ge=0, le=0xFFFFFFFF),
     operating_mode: str | None = Query(default=None),
+    firmware_version: int | None = Query(default=None, ge=0, le=65535),
     db: Session = Depends(get_db),
     gateway: Gateway = Depends(get_gateway),
 ) -> FrameConfigOut:
@@ -148,6 +153,7 @@ def device_config(
     now = datetime.now(timezone.utc)
     apply_reported_clock(device, device_time, now)
     apply_reported_mode(device, operating_mode)
+    apply_reported_firmware(device, firmware_version)
     calibrate = note_config(device, now)
     _touch(gateway, device, now)
     db.commit()

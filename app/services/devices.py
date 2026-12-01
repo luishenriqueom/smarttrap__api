@@ -48,6 +48,14 @@ def apply_reported_mode(device: Device, raw: str | None) -> None:
     device.reported_mode = require_operating_mode(raw)
 
 
+def apply_reported_firmware(device: Device, version: int | None) -> None:
+    if version is None:
+        return
+    if version < 0 or version > 65535:
+        raise HTTPException(status_code=422, detail="firmware_version inválido")
+    device.reported_firmware = version
+
+
 def apply_reported_clock(device: Device, unix_time: int | None, now: datetime) -> None:
     if unix_time is None:
         return
