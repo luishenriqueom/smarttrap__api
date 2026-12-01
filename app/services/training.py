@@ -5,6 +5,7 @@ import zipfile
 from pathlib import Path
 
 import httpx
+import numpy as np
 from PIL import Image
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
@@ -13,8 +14,8 @@ from app.core.config import settings
 from app.db.models import Capture, CaptureAnnotation, Device, Species, TrainedModel, User
 from app.db.session import SessionLocal
 from app.services.devices import is_superadmin
+from app.services.grid import SQUARE, fit_grid, project_box, warp_square
 from app.services.storage import resolve_capture
-from app.services.windows import WINDOW, clip_box, window_origins
 
 INGEST_URL = "https://ingestion.edgeimpulse.com/api/training/files"
 STUDIO = "https://studio.edgeimpulse.com/v1/api"
@@ -61,11 +62,21 @@ def _train(session: Session, model_id) -> None:
         return
     labels = [item.name for item in species]
     row.class_labels = labels
-    tiles = _tiles(session, {item.id: item.name for item in species}, row.images_from, row.images_to)
+    tiles, marked_photos, marked_with_grid = _tiles(
+        session,
+        {item.id: item.name for item in species},
+        row.images_from,
+        row.images_to,
+    )
     positives = [tile for tile in tiles if tile["boxes"]]
     if not positives:
         row.status = "failed"
-        row.error = "Nenhuma praga marcada para treinar"
+        if marked_photos and marked_with_grid == 0:
+            row.error = "Não achei a grade nas fotos marcadas"
+        elif marked_photos:
+            row.error = "Nenhuma praga ficou dentro de um quadrado da grade"
+        else:
+            row.error = "Nenhuma praga marcada para treinar"
         session.commit()
         return
     negatives = [tile for tile in tiles if not tile["boxes"]]
@@ -138,7 +149,7 @@ def _train(session: Session, model_id) -> None:
     meta = models_root() / f"{row.id}.json"
     meta.write_text(
         json.dumps(
-            {"sha256": digest, "window": WINDOW, "stride": 64, "classes": labels, "threshold": 0.6},
+            {"sha256": digest, "window": SQUARE, "stride": row.stride, "classes": labels, "threshold": 0.6},
             ensure_ascii=False,
         ),
         encoding="utf-8",
@@ -146,9 +157,11 @@ def _train(session: Session, model_id) -> None:
     row.file_path = relative
     row.sha256 = digest
     row.class_labels = labels
+    row.input_size = SQUARE
+    row.window = SQUARE
     row.status = "ready"
     row.error = None
-    row.metrics = {"tiles": len(chosen), "positives": len(positives)}
+    row.metrics = {"tiles": len(chosen), "positives": len(positives), "squares": len(tiles)}
     session.commit()
 
 
@@ -210,7 +223,7 @@ def _tflite_from_zip(content: bytes) -> bytes:
         return archive.read(names[0])
 
 
-def _tiles(session: Session, names: dict, images_from=None, images_to=None) -> list[dict]:
+def _tiles(session: Session, names: dict, images_from=None, images_to=None) -> tuple[list[dict], int, int]:
     filters = [Capture.deleted_at.is_(None), Capture.width.is_not(None), Capture.height.is_not(None)]
     if images_from is not None:
         filters.append(Capture.captured_at >= images_from)
@@ -218,6 +231,8 @@ def _tiles(session: Session, names: dict, images_from=None, images_to=None) -> l
         filters.append(Capture.captured_at <= images_to)
     rows = session.execute(select(Capture).where(*filters)).scalars()
     tiles = []
+    marked_photos = 0
+    marked_with_grid = 0
     for capture in rows:
         boxes = list(
             session.scalars(
@@ -234,33 +249,37 @@ def _tiles(session: Session, names: dict, images_from=None, images_to=None) -> l
         path = resolve_capture(capture.file_path)
         if not path.is_file():
             continue
+        if boxes:
+            marked_photos += 1
         image = Image.open(path).convert("RGB")
-        for origin_y in window_origins(capture.height or 0):
-            for origin_x in window_origins(capture.width or 0):
-                translated = []
-                for box in boxes:
-                    clipped = clip_box(box.x, box.y, box.width, box.height, origin_x, origin_y)
-                    if clipped is None:
-                        continue
-                    label = names.get(box.species_id, "")
-                    if not label:
-                        continue
-                    translated.append(
-                        {
-                            "label": label,
-                            "x": clipped[0],
-                            "y": clipped[1],
-                            "width": clipped[2],
-                            "height": clipped[3],
-                        }
-                    )
-                canvas = Image.new("RGB", (WINDOW, WINDOW))
-                piece = image.crop((origin_x, origin_y, origin_x + WINDOW, origin_y + WINDOW))
-                canvas.paste(piece, (0, 0))
-                buffer = io.BytesIO()
-                canvas.save(buffer, format="JPEG", quality=90)
-                tiles.append({"jpeg": buffer.getvalue(), "boxes": translated})
-    return tiles
+        fit = fit_grid(image)
+        if not fit.found:
+            continue
+        if boxes:
+            marked_with_grid += 1
+        rgb = np.asarray(image)
+        for cell in fit.cells:
+            translated = []
+            for box in boxes:
+                clipped = project_box(box.x, box.y, box.width, box.height, cell)
+                if clipped is None:
+                    continue
+                label = names.get(box.species_id, "")
+                if not label:
+                    continue
+                translated.append(
+                    {
+                        "label": label,
+                        "x": clipped[0],
+                        "y": clipped[1],
+                        "width": clipped[2],
+                        "height": clipped[3],
+                    }
+                )
+            buffer = io.BytesIO()
+            Image.fromarray(warp_square(rgb, cell)).save(buffer, format="JPEG", quality=90)
+            tiles.append({"jpeg": buffer.getvalue(), "boxes": translated})
+    return tiles, marked_photos, marked_with_grid
 
 
 def visible_training_count(session: Session, user: User) -> int:

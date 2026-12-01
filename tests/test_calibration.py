@@ -41,7 +41,6 @@ def test_calibration_streams_finds_the_grid_and_saves_it_for_the_trap(client):
     assert armed.status_code == 200, armed.text
     assert armed.json()["calibration_requested"] is True
     assert armed.json()["calibration_phase"] == "armed"
-    assert armed.json()["grid_origin_x"] is None
 
     pending = client.get("/api/v1/ingest/calibration", headers=GATEWAY)
     assert pending.status_code == 200, pending.text
@@ -97,10 +96,6 @@ def test_calibration_streams_finds_the_grid_and_saves_it_for_the_trap(client):
     assert status.status_code == 200, status.text
     body = status.json()
     assert body["found"] is True
-    assert abs(body["origin_x"] - 180) <= 8
-    assert abs(body["origin_y"] - 140) <= 8
-    assert body["pitch"] == 302
-    assert body["overlap"] == 40
     assert body["squares"] == 4
     assert body["has_preview"] is True
     preview = client.get(f"/api/v1/devices/{device['id']}/calibration/preview", headers=admin)
@@ -109,10 +104,6 @@ def test_calibration_streams_finds_the_grid_and_saves_it_for_the_trap(client):
 
     saved = client.post(f"/api/v1/devices/{device['id']}/calibration/approve", headers=admin)
     assert saved.status_code == 200, saved.text
-    assert saved.json()["grid_origin_x"] == body["origin_x"]
-    assert saved.json()["grid_origin_y"] == body["origin_y"]
-    assert saved.json()["grid_pitch"] == 302
-    assert saved.json()["grid_overlap"] == 40
     assert saved.json()["calibration_phase"] == "approved"
 
     deliver = client.post(
@@ -122,10 +113,7 @@ def test_calibration_streams_finds_the_grid_and_saves_it_for_the_trap(client):
         headers=GATEWAY,
     )
     assert deliver.status_code == 200, deliver.text
-    assert deliver.json()["action"] == "save"
-    assert deliver.json()["origin_x"] == body["origin_x"]
-    assert deliver.json()["pitch"] == 302
-    assert deliver.json()["overlap"] == 40
+    assert deliver.json() == {"action": "save"}
 
 
 def test_missing_border_is_not_saved_and_cancel_stops_the_stream(client):
@@ -149,7 +137,7 @@ def test_missing_border_is_not_saved_and_cancel_stops_the_stream(client):
     assert status.json()["message"] == "Não achei a borda da grade."
     refused = client.post(f"/api/v1/devices/{device['id']}/calibration/approve", headers=admin)
     assert refused.status_code == 409
-    assert _device(client, admin, "trap-borda")["grid_origin_x"] is None
+    assert _device(client, admin, "trap-borda")["calibration_phase"] == "review"
 
     stopped = client.post(f"/api/v1/devices/{device['id']}/calibration/cancel", headers=admin)
     assert stopped.status_code == 200, stopped.text
@@ -162,3 +150,44 @@ def test_missing_border_is_not_saved_and_cancel_stops_the_stream(client):
     )
     assert farewell.status_code == 200, farewell.text
     assert farewell.json() == {"action": "sleep"}
+
+
+def test_imported_photo_marks_squares_without_waking_the_board(client):
+    admin = login(client, "admin@smarttrap.local", "admin123")
+    created = client.post("/api/v1/devices", json={"code": "trap-foto", "name": "Foto"}, headers=admin)
+    assert created.status_code == 201, created.text
+    device_id = created.json()["id"]
+
+    denied = client.post(
+        f"/api/v1/devices/{device_id}/calibration/import",
+        files={"image": ("grade.jpg", _grid_jpeg(True), "image/jpeg")},
+        headers=login_demo(client),
+    )
+    assert denied.status_code == 403
+
+    imported = client.post(
+        f"/api/v1/devices/{device_id}/calibration/import",
+        files={"image": ("grade.jpg", _grid_jpeg(True), "image/jpeg")},
+        headers=admin,
+    )
+    assert imported.status_code == 200, imported.text
+    body = imported.json()
+    assert body["phase"] == "idle"
+    assert body["requested"] is False
+    assert body["found"] is True
+    assert body["squares"] == 4
+    assert body["has_preview"] is True
+    config = client.get("/api/v1/ingest/config", params={"device_code": "trap-foto"}, headers=GATEWAY)
+    assert config.status_code == 200, config.text
+    assert "calibrate" not in config.json()
+    preview = client.get(f"/api/v1/devices/{device_id}/calibration/preview", headers=admin)
+    assert preview.status_code == 200
+    assert preview.content[:3] == b"\xff\xd8\xff"
+
+    assert client.post(f"/api/v1/devices/{device_id}/calibration", headers=admin).status_code == 200
+    blocked = client.post(
+        f"/api/v1/devices/{device_id}/calibration/import",
+        files={"image": ("grade.jpg", _grid_jpeg(True), "image/jpeg")},
+        headers=admin,
+    )
+    assert blocked.status_code == 409

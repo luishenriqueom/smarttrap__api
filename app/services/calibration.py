@@ -7,7 +7,7 @@ from PIL import Image
 
 from app.db.models import Device
 from app.services.devices import as_utc
-from app.services.grid import GRID_OVERLAP, GRID_PITCH, GridFit, draw_grid, fit_grid
+from app.services.grid import GridFit, draw_grid, fit_grid
 from app.services.storage import captures_root
 
 ACTIVE_PHASES = {"live", "still", "review", "approved", "cancel"}
@@ -63,26 +63,35 @@ def remember_frame(device: Device, content: bytes, now: datetime) -> None:
     touch(device, now)
 
 
-def remember_still(device: Device, image: Image.Image, now: datetime) -> GridFit:
-    if device.calibration_phase != "still":
-        raise HTTPException(status_code=409, detail="A calibração não está esperando a foto cheia")
-    fit = fit_grid(image)
-    folder = _folder(device.code)
+def _store_fit(code: str, image: Image.Image, fit: GridFit) -> None:
+    folder = _folder(code)
     image.convert("RGB").save(folder / "still.jpg", format="JPEG", quality=90)
-    marked = draw_grid(image, fit)
-    marked.save(folder / "preview.jpg", format="JPEG", quality=85)
+    draw_grid(image, fit).save(folder / "preview.jpg", format="JPEG", quality=85)
     payload = {
         "found": fit.found,
-        "origin_x": fit.origin_x,
-        "origin_y": fit.origin_y,
-        "pitch": fit.pitch,
-        "overlap": fit.overlap,
         "message": fit.message,
         "squares": fit.squares,
         "crops": [list(crop) for crop in fit.crops],
     }
     (folder / "preview.json").write_text(json.dumps(payload), encoding="utf-8")
+
+
+def remember_still(device: Device, image: Image.Image, now: datetime) -> GridFit:
+    if device.calibration_phase != "still":
+        raise HTTPException(status_code=409, detail="A calibração não está esperando a foto cheia")
+    fit = fit_grid(image)
+    _store_fit(device.code, image, fit)
     device.calibration_phase = "review"
+    touch(device, now)
+    return fit
+
+
+def import_photo(device: Device, image: Image.Image, now: datetime) -> GridFit:
+    if device.calibration_requested or device.calibration_phase != "idle":
+        raise HTTPException(status_code=409, detail="Encerre a calibração da placa antes de importar uma foto")
+    _clear_files(device.code)
+    fit = fit_grid(image)
+    _store_fit(device.code, image, fit)
     touch(device, now)
     return fit
 
@@ -99,12 +108,8 @@ def approve(device: Device, now: datetime) -> GridFit:
     if device.calibration_phase != "review":
         raise HTTPException(status_code=409, detail="Não há enquadramento para aprovar")
     fit = load_fit(device.code)
-    if fit is None or not fit.found or fit.origin_x is None or fit.origin_y is None:
+    if fit is None or not fit.found or fit.squares < 1:
         raise HTTPException(status_code=409, detail="Não há enquadramento para aprovar")
-    device.grid_origin_x = fit.origin_x
-    device.grid_origin_y = fit.origin_y
-    device.grid_pitch = fit.pitch
-    device.grid_overlap = fit.overlap
     device.calibration_phase = "approved"
     return fit
 
@@ -119,18 +124,12 @@ def cancel(device: Device) -> None:
     device.calibration_phase = "cancel"
 
 
-def command(device: Device) -> dict[str, int | str]:
+def command(device: Device) -> dict[str, str]:
     phase = device.calibration_phase
     if phase == "still":
         return {"action": "still"}
-    if phase == "approved" and device.grid_origin_x is not None and device.grid_origin_y is not None:
-        return {
-            "action": "save",
-            "origin_x": device.grid_origin_x,
-            "origin_y": device.grid_origin_y,
-            "pitch": device.grid_pitch if device.grid_pitch is not None else GRID_PITCH,
-            "overlap": device.grid_overlap if device.grid_overlap is not None else GRID_OVERLAP,
-        }
+    if phase == "approved":
+        return {"action": "save"}
     if phase in {"cancel", "idle"}:
         return {"action": "sleep"}
     return {"action": "stream"}
@@ -147,10 +146,6 @@ def load_fit(code: str) -> GridFit | None:
     )
     return GridFit(
         found=bool(payload.get("found")),
-        origin_x=payload.get("origin_x"),
-        origin_y=payload.get("origin_y"),
-        pitch=int(payload.get("pitch") or GRID_PITCH),
-        overlap=int(payload.get("overlap") or GRID_OVERLAP),
         crops=crops,
         message=payload.get("message"),
         squares=int(payload["squares"]) if payload.get("squares") is not None else len(crops),

@@ -1,8 +1,10 @@
 from datetime import datetime, timezone
+from io import BytesIO
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Depends, File, HTTPException, Query, UploadFile
 from fastapi.responses import FileResponse
+from PIL import Image, UnidentifiedImageError
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
@@ -10,7 +12,8 @@ from app.core.deps import get_current_user, require_writer
 from app.db.models import Device, TrainedModel, User
 from app.db.session import get_db
 from app.schemas import CalibrationStatusOut, DeviceCreate, DeviceOut, DevicePage, DeviceUpdate, MetricOut
-from app.services.calibration import approve, arm, cancel, expire, frame_path, load_fit, preview_path, request_still
+from app.services.calibration import approve, arm, cancel, expire, frame_path, import_photo, load_fit, preview_path, request_still
+from app.services.storage import MAX_IMAGE_BYTES
 from app.services.devices import (
     capture_counts,
     get_visible_device,
@@ -65,10 +68,6 @@ def to_device_out(device: Device, last_metric, capture_count: int) -> DeviceOut:
         clock_sync_requested=device.clock_sync_requested,
         calibration_requested=device.calibration_requested,
         calibration_phase=device.calibration_phase,
-        grid_origin_x=device.grid_origin_x,
-        grid_origin_y=device.grid_origin_y,
-        grid_pitch=device.grid_pitch,
-        grid_overlap=device.grid_overlap,
         operating_mode=device.operating_mode,
         reported_mode=device.reported_mode,
     )
@@ -241,18 +240,15 @@ def request_clock_sync(
 def _calibration_status(device: Device) -> CalibrationStatusOut:
     now = datetime.now(timezone.utc)
     expire(device, now)
-    fit = load_fit(device.code) if device.calibration_phase == "review" else None
     frame = frame_path(device.code)
     preview = preview_path(device.code)
+    show_fit = device.calibration_phase == "review" or (device.calibration_phase == "idle" and preview.is_file())
+    fit = load_fit(device.code) if show_fit else None
     return CalibrationStatusOut(
         phase=device.calibration_phase,
         requested=device.calibration_requested,
         found=None if fit is None else fit.found,
         message=None if fit is None else fit.message,
-        origin_x=None if fit is None else fit.origin_x,
-        origin_y=None if fit is None else fit.origin_y,
-        pitch=None if fit is None else fit.pitch,
-        overlap=None if fit is None else fit.overlap,
         squares=None if fit is None else fit.squares,
         frame_at=device.calibration_seen_at,
         has_frame=frame.is_file(),
@@ -294,6 +290,31 @@ def calibration_still_request(
 ) -> CalibrationStatusOut:
     device = get_visible_device(db, user, device_id)
     request_still(device)
+    db.commit()
+    return _calibration_status(device)
+
+
+@router.post("/{device_id}/calibration/import", response_model=CalibrationStatusOut)
+async def calibration_import(
+    device_id: UUID,
+    image: UploadFile = File(),
+    db: Session = Depends(get_db),
+    user: User = Depends(require_writer),
+) -> CalibrationStatusOut:
+    device = get_visible_device(db, user, device_id)
+    content = await image.read(MAX_IMAGE_BYTES + 1)
+    await image.close()
+    if len(content) > MAX_IMAGE_BYTES:
+        raise HTTPException(status_code=413, detail="A imagem excede 5 MB")
+    try:
+        picture = Image.open(BytesIO(content))
+        picture.load()
+    except (UnidentifiedImageError, OSError) as exc:
+        raise HTTPException(status_code=422, detail="O arquivo precisa ser uma imagem") from exc
+    width, height = picture.size
+    if width < 320 or height < 320:
+        raise HTTPException(status_code=422, detail="A foto é pequena demais para achar a grade")
+    import_photo(device, picture, datetime.now(timezone.utc))
     db.commit()
     return _calibration_status(device)
 

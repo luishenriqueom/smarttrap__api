@@ -80,10 +80,6 @@ class DeviceOut(BaseModel):
     clock_sync_requested: bool
     calibration_requested: bool
     calibration_phase: str
-    grid_origin_x: int | None
-    grid_origin_y: int | None
-    grid_pitch: int | None
-    grid_overlap: int | None
     operating_mode: str
     reported_mode: str | None
 
@@ -136,10 +132,6 @@ class FrameConfigOut(BaseModel):
 
 class CalibrationCommand(BaseModel):
     action: str
-    origin_x: int | None = None
-    origin_y: int | None = None
-    pitch: int | None = None
-    overlap: int | None = None
 
 
 class CalibrationStatusOut(BaseModel):
@@ -147,10 +139,6 @@ class CalibrationStatusOut(BaseModel):
     requested: bool
     found: bool | None = None
     message: str | None = None
-    origin_x: int | None = None
-    origin_y: int | None = None
-    pitch: int | None = None
-    overlap: int | None = None
     squares: int | None = None
     frame_at: datetime | None = None
     has_frame: bool = False
