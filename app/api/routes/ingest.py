@@ -169,6 +169,7 @@ def device_config(
         jpeg_quality=device.jpeg_quality,
         sleep_seconds=device.sleep_seconds,
         operating_mode=device.operating_mode,
+        image_link=device.image_link,
         night_start_minute=device.night_start_minute,
         night_end_minute=device.night_end_minute,
         night_pause=device.night_pause,
@@ -198,7 +199,7 @@ def device_modes(
     _gateway: Gateway = Depends(get_gateway),
 ) -> DeviceModeList:
     rows = db.scalars(select(Device).order_by(Device.code)).all()
-    return DeviceModeList(items=[DeviceModeItem(device_code=row.code, operating_mode=row.operating_mode) for row in rows])
+    return DeviceModeList(items=[DeviceModeItem(device_code=row.code, operating_mode=row.operating_mode, image_link=row.image_link) for row in rows])
 
 
 @router.get("/clock-sync", response_model=ClockSyncList)

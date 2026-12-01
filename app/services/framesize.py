@@ -18,6 +18,8 @@ DEFAULT_NIGHT_START_MINUTE = 17 * 60 + 30
 DEFAULT_NIGHT_END_MINUTE = 6 * 60 + 30
 DEFAULT_OPERATING_MODE = "collect"
 OPERATING_MODES = {"collect", "infer"}
+DEFAULT_IMAGE_LINK = "wifi"
+IMAGE_LINKS = {"wifi", "lora"}
 MIN_SLEEP_SECONDS = 60
 MAX_SLEEP_SECONDS = 86400
 _SOF = {0xC0, 0xC1, 0xC2, 0xC3}
@@ -46,6 +48,13 @@ def require_operating_mode(value: str) -> str:
     token = value.strip().lower()
     if token not in OPERATING_MODES:
         raise HTTPException(status_code=422, detail="Modo inválido")
+    return token
+
+
+def require_image_link(value: str) -> str:
+    token = value.strip().lower()
+    if token not in IMAGE_LINKS:
+        raise HTTPException(status_code=422, detail="Envio da foto inválido")
     return token
 
 

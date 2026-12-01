@@ -81,6 +81,7 @@ class DeviceOut(BaseModel):
     calibration_requested: bool
     calibration_phase: str
     operating_mode: str
+    image_link: str
     reported_mode: str | None
     reported_firmware: int | None
 
@@ -99,6 +100,7 @@ class DeviceCreate(BaseModel):
     night_end_minute: int | None = None
     night_pause: bool | None = None
     operating_mode: str | None = None
+    image_link: str | None = None
 
 
 class DeviceUpdate(BaseModel):
@@ -115,6 +117,7 @@ class DeviceUpdate(BaseModel):
     night_pause: bool | None = None
     model_id: UUID | None = None
     operating_mode: str | None = None
+    image_link: str | None = None
 
 
 class FrameConfigOut(BaseModel):
@@ -124,6 +127,7 @@ class FrameConfigOut(BaseModel):
     jpeg_quality: int
     sleep_seconds: int
     operating_mode: str
+    image_link: str
     night_start_minute: int
     night_end_minute: int
     night_pause: bool
@@ -244,6 +248,7 @@ class ClockSyncList(BaseModel):
 class DeviceModeItem(BaseModel):
     device_code: str
     operating_mode: str
+    image_link: str
 
 
 class DeviceModeList(BaseModel):

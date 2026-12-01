@@ -26,12 +26,14 @@ from app.services.devices import (
 )
 from app.services.framesize import (
     DEFAULT_FRAME_SIZE,
+    DEFAULT_IMAGE_LINK,
     DEFAULT_JPEG_QUALITY,
     DEFAULT_NIGHT_END_MINUTE,
     DEFAULT_NIGHT_START_MINUTE,
     DEFAULT_OPERATING_MODE,
     DEFAULT_SLEEP_SECONDS,
     require_frame_size,
+    require_image_link,
     require_jpeg_quality,
     require_night_minute,
     require_operating_mode,
@@ -69,6 +71,7 @@ def to_device_out(device: Device, last_metric, capture_count: int) -> DeviceOut:
         calibration_requested=device.calibration_requested,
         calibration_phase=device.calibration_phase,
         operating_mode=device.operating_mode,
+        image_link=device.image_link,
         reported_mode=device.reported_mode,
         reported_firmware=device.reported_firmware,
     )
@@ -123,6 +126,7 @@ def create_device(
     if night_pause and night_start == night_end:
         raise HTTPException(status_code=422, detail="Os horários de dormir e acordar precisam ser diferentes")
     operating_mode = require_operating_mode(body.operating_mode) if body.operating_mode is not None else DEFAULT_OPERATING_MODE
+    image_link = require_image_link(body.image_link) if body.image_link is not None else DEFAULT_IMAGE_LINK
     latitude, longitude = _coordinates(body.latitude, body.longitude)
     device = Device(
         code=code,
@@ -138,6 +142,7 @@ def create_device(
         night_end_minute=night_end,
         night_pause=night_pause,
         operating_mode=operating_mode,
+        image_link=image_link,
     )
     db.add(device)
     db.commit()
@@ -210,6 +215,10 @@ def update_device(
         if body.operating_mode is None:
             raise HTTPException(status_code=422, detail="Informe o modo")
         device.operating_mode = require_operating_mode(body.operating_mode)
+    if "image_link" in changes:
+        if body.image_link is None:
+            raise HTTPException(status_code=422, detail="Informe o envio da foto")
+        device.image_link = require_image_link(body.image_link)
     if "model_id" in changes:
         if body.model_id is None:
             device.model_id = None

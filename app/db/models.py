@@ -53,6 +53,7 @@ class Device(Base):
     night_end_minute: Mapped[int] = mapped_column(Integer, default=390, server_default="390")
     night_pause: Mapped[bool] = mapped_column(Boolean, default=True, server_default=text("true"))
     operating_mode: Mapped[str] = mapped_column(String(16), default="collect", server_default="collect")
+    image_link: Mapped[str] = mapped_column(String(8), default="wifi", server_default="wifi")
     reported_mode: Mapped[str | None] = mapped_column(String(16), nullable=True)
     reported_firmware: Mapped[int | None] = mapped_column(Integer, nullable=True)
     model_id: Mapped[uuid.UUID | None] = mapped_column(Uuid(as_uuid=True), ForeignKey("models.id"), nullable=True)

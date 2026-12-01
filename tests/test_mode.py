@@ -59,5 +59,32 @@ def test_platform_sets_the_mode_and_the_trap_reports_the_one_it_is_running(clien
     modes = client.get("/api/v1/ingest/modes", headers=GATEWAY)
     assert modes.status_code == 200, modes.text
     listed = next(item for item in modes.json()["items"] if item["device_code"] == "trap-modo")
-    assert listed == {"device_code": "trap-modo", "operating_mode": "infer"}
+    assert listed == {"device_code": "trap-modo", "operating_mode": "infer", "image_link": "wifi"}
     assert client.get("/api/v1/ingest/modes").status_code == 401
+
+
+def test_the_platform_chooses_how_the_photo_leaves_the_trap(client):
+    admin = login(client, "admin@smarttrap.local", "admin123")
+    created = client.post(
+        "/api/v1/devices",
+        json={"code": "trap-lora", "name": "LoRa", "image_link": "lora"},
+        headers=admin,
+    )
+    assert created.status_code == 201, created.text
+    assert created.json()["image_link"] == "lora"
+
+    config = client.get("/api/v1/ingest/config", params={"device_code": "trap-lora"}, headers=GATEWAY)
+    assert config.status_code == 200, config.text
+    assert config.json()["image_link"] == "lora"
+
+    listed = next(item for item in client.get("/api/v1/ingest/modes", headers=GATEWAY).json()["items"] if item["device_code"] == "trap-lora")
+    assert listed["image_link"] == "lora"
+
+    wifi = client.patch(f"/api/v1/devices/{created.json()['id']}", json={"image_link": "wifi"}, headers=admin)
+    assert wifi.status_code == 200, wifi.text
+    assert wifi.json()["image_link"] == "wifi"
+    assert client.patch(
+        f"/api/v1/devices/{created.json()['id']}",
+        json={"image_link": "radio"},
+        headers=admin,
+    ).status_code == 422
