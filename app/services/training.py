@@ -161,7 +161,7 @@ def _train(session: Session, model_id) -> None:
     row.window = SQUARE
     row.status = "ready"
     row.error = None
-    row.metrics = {"tiles": len(chosen), "positives": len(positives), "squares": len(tiles)}
+    row.metrics = {"tiles": len(chosen), "positives": len(positives), "squares": len(tiles) // 4}
     session.commit()
 
 
@@ -276,10 +276,37 @@ def _tiles(session: Session, names: dict, images_from=None, images_to=None) -> t
                         "height": clipped[3],
                     }
                 )
-            buffer = io.BytesIO()
-            Image.fromarray(warp_square(rgb, cell)).save(buffer, format="JPEG", quality=90)
-            tiles.append({"jpeg": buffer.getvalue(), "boxes": translated})
+            for oriented, oriented_boxes in _orientations(warp_square(rgb, cell), translated):
+                buffer = io.BytesIO()
+                Image.fromarray(oriented).save(buffer, format="JPEG", quality=90)
+                tiles.append({"jpeg": buffer.getvalue(), "boxes": oriented_boxes})
     return tiles, marked_photos, marked_with_grid
+
+
+def _orientations(square: np.ndarray, boxes: list[dict]) -> list[tuple[np.ndarray, list[dict]]]:
+    side = int(square.shape[0])
+    image = square
+    current = boxes
+    copies = []
+    for _turn in range(4):
+        copies.append((image, current))
+        image = np.ascontiguousarray(np.rot90(image, k=3))
+        current = [_turn_box(box, side) for box in current]
+    return copies
+
+
+def _turn_box(box: dict, side: int) -> dict:
+    x = int(box["x"])
+    y = int(box["y"])
+    width = int(box["width"])
+    height = int(box["height"])
+    return {
+        "label": box["label"],
+        "x": side - y - height,
+        "y": x,
+        "width": height,
+        "height": width,
+    }
 
 
 def visible_training_count(session: Session, user: User) -> int:
